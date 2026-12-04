@@ -10,6 +10,22 @@ const inputMessage = document.querySelector("#input-message");
 const profiles = document.querySelector("#profiles");
 const compress = document.querySelector("#compress");
 const status = document.querySelector("#status");
+const progressPanel = document.querySelector("#work-progress");
+const progressBar = document.querySelector("#progress-bar");
+const progressStage = document.querySelector("#progress-stage");
+const progressPercent = document.querySelector("#progress-percent");
+const progressTime = document.querySelector("#progress-time");
+
+const stageLabels = {
+  upload: "Загружаем PDF",
+  waiting: "Ждём начала обработки",
+  queued: "Файл в очереди",
+  checking: "Проверяем PDF",
+  lossless: "Сжимаем структуру PDF",
+  images: "Сжимаем изображения",
+  saving: "Сохраняем оптимизированный PDF",
+  finishing: "Готовим файл к скачиванию",
+};
 
 const maxBytes = 1.5 * 1024 ** 3;
 const numbers = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -22,6 +38,89 @@ function formatSize(bytes) {
   if (bytes < 1024 ** 2) return `${numbers.format(bytes / 1024)} КБ`;
   if (bytes < 1024 ** 3) return `${numbers.format(bytes / 1024 ** 2)} МБ`;
   return `${numbers.format(bytes / 1024 ** 3)} ГБ`;
+}
+
+function formatDuration(seconds) {
+  const total = Math.ceil(seconds);
+  const minutes = Math.floor(total / 60);
+  return `${minutes}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function refreshProgress() {
+  const active = progress?.active;
+  progressPanel.hidden = !active;
+  if (!active) return;
+
+  const label = stageLabels[active.stage];
+  if (progressStage.textContent !== label) progressStage.textContent = label;
+  const elapsed = (performance.now() - active.startedAt) / 1000;
+  let time = `Прошло ${formatDuration(Math.floor(elapsed))}`;
+  if (active.stage === "upload") {
+    const fraction = active.loaded / active.size;
+    progressBar.value = fraction * 100;
+    progressPercent.textContent = `${Math.floor(fraction * 100)} %`;
+    if (active.sampleSeconds >= 1 && fraction > 0 && fraction < 1) {
+      time = `Осталось ≈ ${formatDuration(active.sampleSeconds * (1 - fraction) / fraction)}`;
+    }
+  } else {
+    progressBar.removeAttribute("value");
+    progressPercent.textContent = "";
+  }
+  progressTime.textContent = time;
+}
+
+function uploadPdf(file, profile, active) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    let cursor = 0;
+    let outcome;
+
+    function readResponse(finished) {
+      try {
+        const contentType = request.getResponseHeader("Content-Type") || "";
+        if (contentType.startsWith("application/x-ndjson")) {
+          const text = request.responseText;
+          let newline = text.indexOf("\n", cursor);
+          while (newline !== -1) {
+            const event = JSON.parse(text.slice(cursor, newline));
+            cursor = newline + 1;
+            if (event.stage && Object.hasOwn(stageLabels, event.stage)) active.stage = event.stage;
+            if (event.result) outcome = event.result;
+            if (event.error) outcome = { error: event.error };
+            newline = text.indexOf("\n", cursor);
+          }
+          refreshProgress();
+        } else if (finished) {
+          outcome = JSON.parse(request.responseText);
+        }
+        if (finished) {
+          if (!outcome?.url && !outcome?.error) throw new Error("Missing compression result");
+          resolve(outcome);
+        }
+      } catch (error) {
+        reject(error);
+      }
+    }
+
+    request.upload.addEventListener("progress", (event) => {
+      active.loaded = Math.min(file.size, event.loaded);
+      active.sampleSeconds = (performance.now() - active.startedAt) / 1000;
+      refreshProgress();
+    });
+    request.upload.addEventListener("load", () => {
+      if (active.stage === "upload") active.stage = "waiting";
+      refreshProgress();
+    });
+    request.addEventListener("progress", () => readResponse(false));
+    request.addEventListener("load", () => readResponse(true));
+    request.addEventListener("error", reject);
+    request.addEventListener("abort", reject);
+    request.open("POST", `/api/compress/${profile}`);
+    request.setRequestHeader("Content-Type", "application/pdf");
+    request.setRequestHeader("Accept", "application/json");
+    request.setRequestHeader("X-PDF-Progress", "1");
+    request.send(file);
+  });
 }
 
 function profileValue() {
@@ -71,6 +170,7 @@ function refreshControls() {
   }
 
   for (const entry of entries) refreshRow(entry);
+  refreshProgress();
 }
 
 function refreshRow(entry) {
@@ -86,7 +186,7 @@ function refreshRow(entry) {
   saving.hidden = !result || result.bytes === file.size;
 
   if (working) {
-    details.textContent = `${originalSize} · сжатие…`;
+    details.textContent = `${originalSize} · в обработке`;
   } else if (error) {
     details.textContent = error;
   } else if (result) {
@@ -179,33 +279,34 @@ compress.addEventListener("click", async () => {
   const queue = entries.filter((entry) => needsCompression(entry, profile));
   if (progress || !queue.length) return;
 
-  progress = { current: 0, total: queue.length };
+  progress = { current: 0, total: queue.length, active: null };
   for (const entry of queue) entry.error = null;
-  for (const entry of queue) {
-    progress.current += 1;
-    entry.working = true;
-    releaseResult(entry);
-    refreshControls();
+  const timer = setInterval(refreshProgress, 1000);
+  try {
+    for (const entry of queue) {
+      progress.current += 1;
+      progress.active = { stage: "upload", startedAt: performance.now(), size: entry.file.size, loaded: 0, sampleSeconds: 0 };
+      entry.working = true;
+      releaseResult(entry);
+      refreshControls();
 
-    try {
-      const response = await fetch(`/api/compress/${profile}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/pdf", Accept: "application/json" },
-        body: entry.file,
-      });
-      if (!response.ok) {
-        const problem = await response.json();
-        entry.error = problem.error || "Не удалось сжать PDF.";
-      } else {
-        entry.result = { ...await response.json(), profile };
+      try {
+        const outcome = await uploadPdf(entry.file, profile, progress.active);
+        if (outcome.error) {
+          entry.error = outcome.error;
+        } else {
+          entry.result = { ...outcome, profile };
+        }
+      } catch {
+        entry.error = "Связь с приложением прервалась. Проверьте, запущен ли сервер.";
+      } finally {
+        entry.working = false;
+        refreshRow(entry);
       }
-    } catch {
-      entry.error = "Связь с приложением прервалась. Проверьте, запущен ли сервер.";
-    } finally {
-      entry.working = false;
-      refreshRow(entry);
     }
+  } finally {
+    clearInterval(timer);
+    progress = null;
+    refreshControls();
   }
-  progress = null;
-  refreshControls();
 });

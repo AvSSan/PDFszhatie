@@ -52,6 +52,7 @@ DEFAULT_PORT = 8765
 MAX_FILE_BYTES = 3 * 1024 ** 3 // 2
 COPY_BLOCK_BYTES = 1024 * 1024
 RESULT_PREFIX = "/api/results/"
+PROGRESS_CONTENT_TYPE = "application/x-ndjson; charset=utf-8"
 PROFILES = {
     "lossless": None,
     "balanced": {"dpi_threshold": 300, "dpi_target": 240, "quality": 88, "bitonal": False},
@@ -88,7 +89,8 @@ def compact(document, destination):
     return destination.stat().st_size
 
 
-def compress_pdf(source, profile):
+def compress_pdf(source, profile, report=lambda stage: None):
+    report("checking")
     with source.open("rb") as file:
         if b"%PDF-" not in file.read(1024):
             raise PDFError("Файл не распознан как PDF.")
@@ -113,6 +115,7 @@ def compress_pdf(source, profile):
         best, method = source, "original"
         best_size = source.stat().st_size
         lossless = source.with_name("lossless.pdf")
+        report("lossless")
         try:
             lossless_size = compact(document, lossless)
             if lossless_size < best_size:
@@ -125,8 +128,10 @@ def compress_pdf(source, profile):
         image_settings = PROFILES[profile]
         if image_settings is not None:
             try:
+                report("images")
                 document.rewrite_images(**image_settings)
                 optimized = source.with_name("optimized.pdf")
+                report("saving")
                 optimized_size = compact(document, optimized)
                 # Avoid resampling in the default profile if the extra saving is negligible.
                 saved_bytes = best_size - optimized_size
@@ -150,7 +155,8 @@ class Handler(BaseHTTPRequestHandler):
     def send_headers(self, status, content_type, size, **headers):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(size))
+        if size is not None:
+            self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
@@ -171,6 +177,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_problem(self, status, message):
         self.send_json(status, {"error": message})
+
+    def send_event(self, **data):
+        try:
+            self.wfile.write((json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
+        except (ConnectionError, TimeoutError):
+            pass
 
     def send_pdf(self, path, **headers):
         with path.open("rb") as file:
@@ -257,36 +269,59 @@ class Handler(BaseHTTPRequestHandler):
         if file_size > MAX_FILE_BYTES:
             self.send_problem(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Размер файла превышает 1,5 ГБ.")
             return
+        json_result = self.headers.get("Accept") == "application/json"
+        streaming = False
+
+        def report(stage):
+            if streaming:
+                self.send_event(stage=stage)
+
+        def send_error(status, message):
+            if streaming:
+                self.send_event(error=message)
+            else:
+                self.send_problem(status, message)
+
         try:
             with TemporaryDirectory(dir=self.server.work_dir) as work_dir:
                 source = Path(work_dir) / "source.pdf"
                 self.receive_pdf(source, file_size)
+                if json_result and self.headers.get("X-PDF-Progress") == "1":
+                    # The HTTP/1.0 connection closes after the final progress event.
+                    self.send_headers(HTTPStatus.OK, PROGRESS_CONTENT_TYPE, None)
+                    streaming = True
+                    report("queued")
                 with PDF_LOCK:
-                    result, method = compress_pdf(source, profile)
-                if self.headers.get("Accept") != "application/json":
+                    result, method = compress_pdf(source, profile, report)
+                if not json_result:
                     self.send_pdf(result, **{"X-PDF-Result": method})
                     return
+                report("finishing")
                 token = uuid4().hex
                 size = result.stat().st_size
                 result.replace(self.server.work_dir / f"{token}.pdf")
-            self.send_json(HTTPStatus.OK, {"url": f"{RESULT_PREFIX}{token}", "bytes": size, "method": method})
+            result_data = {"url": f"{RESULT_PREFIX}{token}", "bytes": size, "method": method}
+            if streaming:
+                self.send_event(result=result_data)
+            else:
+                self.send_json(HTTPStatus.OK, result_data)
         except EOFError:
-            self.send_problem(HTTPStatus.BAD_REQUEST, "Файл получен не полностью.")
+            send_error(HTTPStatus.BAD_REQUEST, "Файл получен не полностью.")
         except TimeoutError:
-            self.send_problem(HTTPStatus.REQUEST_TIMEOUT, "Файл не успел загрузиться.")
+            send_error(HTTPStatus.REQUEST_TIMEOUT, "Файл не успел загрузиться.")
         except ConnectionError:
             pass
         except PDFError as error:
-            self.send_problem(HTTPStatus.UNPROCESSABLE_ENTITY, str(error))
+            send_error(HTTPStatus.UNPROCESSABLE_ENTITY, str(error))
         except OSError as error:
             if error.errno == errno.ENOSPC:
-                self.send_problem(HTTPStatus.INSUFFICIENT_STORAGE, "На диске не хватает места для обработки PDF.")
+                send_error(HTTPStatus.INSUFFICIENT_STORAGE, "На диске не хватает места для обработки PDF.")
             else:
                 logging.exception("PDF file operation failed")
-                self.send_problem(HTTPStatus.INTERNAL_SERVER_ERROR, "Не удалось обработать этот PDF.")
+                send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Не удалось обработать этот PDF.")
         except Exception:
             logging.exception("PDF compression failed")
-            self.send_problem(HTTPStatus.INTERNAL_SERVER_ERROR, "Не удалось обработать этот PDF.")
+            send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Не удалось обработать этот PDF.")
 
     def log_message(self, format, *args):
         pass

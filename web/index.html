@@ -71,6 +71,14 @@
         </fieldset>
         <div class="submit">
           <button type="button" class="compress" id="compress" disabled>Сжать PDF</button>
+          <div class="work-progress" id="work-progress" hidden>
+            <div class="progress-line">
+              <span id="progress-stage" role="status">Загружаем PDF</span>
+              <span id="progress-percent"></span>
+            </div>
+            <progress id="progress-bar" aria-labelledby="progress-stage" max="100"></progress>
+            <p class="progress-time" id="progress-time"></p>
+          </div>
           <p id="status" class="status" role="status" aria-atomic="true">Добавьте PDF, чтобы начать</p>
         </div>
       </section>
