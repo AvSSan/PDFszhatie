@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Локальное сжатие PDF с выбором качества.">
+  <title>PDF Компакт — сжатие PDF</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>PDF Компакт</div>
+      <span class="local"><span class="lock" aria-hidden="true"></span>Файлы остаются на устройстве</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="hero">
+      <h1>Сжатие PDF</h1>
+      <p>Уменьшите размер документов, сохранив чёткость текста.</p>
+    </div>
+
+    <div class="workspace">
+      <section class="panel files-panel" aria-labelledby="files-heading">
+        <div class="panel-heading">
+          <h2 id="files-heading">Файлы</h2>
+          <span id="file-count" class="muted" hidden></span>
+        </div>
+        <div id="dropzone" class="dropzone">
+          <div class="document-graphic" aria-hidden="true"><i></i><b>PDF</b><span></span></div>
+          <h3>Перетащите PDF сюда</h3>
+          <p>Можно добавить несколько, до 1,5 ГБ каждый</p>
+          <button type="button" class="choose" id="choose">Выбрать PDF</button>
+          <input type="file" id="file-input" accept=".pdf,application/pdf" multiple hidden>
+        </div>
+        <p id="input-message" class="input-message" role="status" hidden></p>
+        <ul id="file-list" class="file-list" aria-label="Выбранные PDF" hidden></ul>
+        <template id="file-template">
+          <li class="file-row">
+            <span class="file-icon" aria-hidden="true">PDF</span>
+            <div class="file-info">
+              <span class="file-name"></span>
+              <span class="file-details"></span>
+            </div>
+            <div class="file-actions">
+              <span class="saving" hidden></span>
+              <a class="save-file" hidden>Скачать</a>
+              <button type="button" class="remove-file" title="Убрать файл"><span aria-hidden="true">×</span></button>
+            </div>
+          </li>
+        </template>
+      </section>
+
+      <section class="panel settings-panel" aria-labelledby="mode-heading">
+        <h2 id="mode-heading">Режим сжатия</h2>
+        <fieldset id="profiles" aria-labelledby="mode-heading">
+          <label class="profile">
+            <input type="radio" name="profile" value="balanced" checked>
+            <span class="profile-copy"><strong>Баланс</strong><small>Для большинства документов</small></span>
+          </label>
+          <label class="profile">
+            <input type="radio" name="profile" value="lossless">
+            <span class="profile-copy"><strong>Без потерь</strong><small>Без изменения изображений</small></span>
+          </label>
+          <label class="profile">
+            <input type="radio" name="profile" value="maximum">
+            <span class="profile-copy"><strong>Максимальное сжатие</strong><small>Изображения могут потерять детали</small></span>
+          </label>
+        </fieldset>
+        <div class="submit">
+          <button type="button" class="compress" id="compress" disabled>Сжать PDF</button>
+          <p id="status" class="status" role="status" aria-atomic="true">Добавьте PDF, чтобы начать</p>
+        </div>
+      </section>
+    </div>
+    <p class="footnote">Текст остаётся доступным для поиска и копирования, если он есть в исходном PDF.</p>
+  </main>
+</body>
+</html>
